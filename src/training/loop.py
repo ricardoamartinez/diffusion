@@ -13,7 +13,11 @@ from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
 from src.models.diffusion import DDPM
-from src.training.visualization import save_digit_gif_grid
+from src.training.visualization import (
+    DigitManifold,
+    build_digit_manifold,
+    render_diffusion_gif,
+)
 
 
 @dataclass
@@ -71,16 +75,28 @@ def train(
     log_dir.mkdir(parents=True, exist_ok=True)
 
     digits = list(range(10))
+    dataset = getattr(train_loader, "dataset", None)
+    manifolds: Dict[int, DigitManifold | None] = {}
+    if dataset is not None:
+        for digit in digits:
+            try:
+                manifolds[digit] = build_digit_manifold(dataset, digit)
+            except Exception:
+                manifolds[digit] = None
+    else:
+        manifolds = {digit: None for digit in digits}
 
     for epoch in range(cfg.epochs):
         model.train()
         pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{cfg.epochs}")
+        epoch_losses: list[float] = []
         for images, condition in pbar:
             images = images.to(device)
             condition = {k: v.to(device) for k, v in condition.items()}
             t = model.sample_timesteps(images.size(0), device)
 
             loss, metrics = model.training_losses(images, t, condition)
+            epoch_losses.append(loss.item())
 
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -106,7 +122,13 @@ def train(
                     "label": torch.tensor([digit], device=device, dtype=torch.long),
                 }
                 frames = model.sample_trajectory(1, device, cond, store_every=cfg.gif_stride)
-                save_digit_gif_grid(frames, epoch_dir / f"digit_{digit}.gif")
+                render_diffusion_gif(
+                    frames,
+                    epoch_losses,
+                    epoch_dir / f"digit_{digit}.gif",
+                    digit=digit,
+                    manifold=manifolds.get(digit),
+                )
 
         if eval_loader is not None:
             model.eval()
